@@ -35,7 +35,13 @@ fn main() {
 /// x264, libyuv, Opus and PulseAudio (with the pulseaudio feature) from pkg-config;
 /// returns x264's include paths.
 fn unix_libs(target: &str) -> Vec<std::path::PathBuf> {
-    let x264 = pkg_config::probe_library("x264").expect("x264");
+    // Link x264 and Opus statically on macOS: Homebrew upgrades replace their
+    // versioned dylibs (libx264.164.dylib -> .165), and a voxl linked to the old
+    // name then fails to start with a dyld error.
+    let static_link = target == "macos";
+    let mut x264_cfg = pkg_config::Config::new();
+    x264_cfg.statik(static_link);
+    let x264 = x264_cfg.find("x264").expect("x264");
     // macOS captures NV12 (no libyuv) and gets audio from ScreenCaptureKit (no PulseAudio).
     let libs: &[&str] = if target == "macos" {
         &["opus"]
@@ -46,14 +52,18 @@ fn unix_libs(target: &str) -> Vec<std::path::PathBuf> {
     };
     let others: Vec<_> = libs
         .iter()
-        .filter_map(|&l| match pkg_config::probe_library(l) {
-            // libyuv's CMake install writes no libyuv.pc, so Arch's and Debian's packages
-            // have none: link it from the default library path.
-            Err(_) if l == "libyuv" => {
-                println!("cargo:rustc-link-lib=yuv");
-                None
+        .filter_map(|&l| {
+            let mut cfg = pkg_config::Config::new();
+            cfg.statik(static_link);
+            match cfg.find(l) {
+                // libyuv's CMake install writes no libyuv.pc, so Arch's and Debian's packages
+                // have none: link it from the default library path.
+                Err(_) if l == "libyuv" => {
+                    println!("cargo:rustc-link-lib=yuv");
+                    None
+                }
+                lib => Some(lib.expect(l)),
             }
-            lib => Some(lib.expect(l)),
         })
         .collect();
     // Embed library dirs so the binary runs outside the build shell. The link args only

@@ -1,5 +1,6 @@
 // What the page's modules share: the worker, the main elements and the desktop geometry.
 import type { ToWorker } from '../protocol';
+import type { KeyMap } from './keymap';
 
 export interface App {
 	worker: Worker;
@@ -15,6 +16,22 @@ export interface App {
 	isMac: boolean;
 	/** The desktop is a Mac (from the server's hello). */
 	remoteMac: boolean;
+	/**
+	 * Modifier mapping: false (default) swaps the viewer's primary shortcut key to
+	 * the desktop's (Windows Ctrl is Mac Cmd); true sends Ctrl and Meta/Super as
+	 * themselves. Only differs when viewer and desktop OS families differ.
+	 */
+	literalMods: boolean;
+	/**
+	 * Send key positions for the desktop's layout/IME to interpret (host mode),
+	 * instead of the client IME's finished characters. Default false.
+	 */
+	hostIme: boolean;
+	/**
+	 * Physical key remapping for this device (KeyboardEvent.code -> target key
+	 * name), from localStorage; empty sends every key as itself. See keymap.ts.
+	 */
+	keymap: KeyMap;
 	/** The server only shows the desktop (--read-only), from the server's hello. */
 	readOnly: boolean;
 	inIframe: boolean;

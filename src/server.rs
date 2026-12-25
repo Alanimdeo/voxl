@@ -403,6 +403,14 @@ fn handle_text(s: &AppState, c: &Arc<Client>, t: &str, rtts: &mut std::collectio
                 });
             }
         }
+        "p" => {
+            if let (Some(code), Some(d)) = (it.next().map(str::trim), num::<u8>(&mut it)) {
+                input(InputEvent::PosKey {
+                    code: code.to_string(),
+                    down: d == 1,
+                });
+            }
+        }
         "r" => input(InputEvent::ReleaseAll),
         "c" => input(InputEvent::Clipboard(crate::desktop::ClipContent::Text(
             rest.to_string(),
@@ -485,6 +493,8 @@ mod tests {
         "sp,0.0,12.0",
         "k,65,1",
         "k,65,0",
+        "p,KeyG,1",
+        "p,KeyG,0",
         "r",
         "c,text",
         "v,1",

@@ -66,6 +66,8 @@ export const cmd = {
 	/** Scroll in desktop pixels; the server turns it into smooth scrolling or wheel clicks. */
 	scroll: (dx: number, dy: number) => `sp,${dx.toFixed(1)},${dy.toFixed(1)}`,
 	key: (keysym: number, down: boolean) => `k,${keysym},${down ? 1 : 0}`,
+	/** A key by its position (KeyboardEvent.code, e.g. KeyG); the server's layout/IME decides the character. */
+	posKey: (code: string, down: boolean) => `p,${code},${down ? 1 : 0}`,
 	releaseAll: 'r',
 	clipboard: (text: string) => `c,${text}`,
 	video: (on: boolean) => `v,${on ? 1 : 0}`,

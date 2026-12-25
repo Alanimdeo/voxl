@@ -136,6 +136,7 @@ extern "C" {
     pub fn CGEventSetIntegerValueField(e: CGEventRef, field: u32, value: i64);
     pub fn CGEventKeyboardSetUnicodeString(e: CGEventRef, len: usize, s: *const u16);
     pub fn CGEventPost(tap: u32, e: CGEventRef);
+    pub fn CGEventSourceFlagsState(state: i32) -> u64;
 
     pub fn CGColorSpaceCreateDeviceRGB() -> CGColorSpaceRef;
     pub fn CGColorSpaceRelease(cs: CGColorSpaceRef);
@@ -176,6 +177,7 @@ pub const kCGScrollWheelEventIsContinuous: u32 = 88;
 pub const kCGScrollEventUnitPixel: u32 = 0;
 pub const kCGScrollEventUnitLine: u32 = 1;
 
+pub const kCGEventFlagMaskAlphaShift: u64 = 0x0001_0000;
 pub const kCGEventFlagMaskShift: u64 = 0x0002_0000;
 pub const kCGEventFlagMaskControl: u64 = 0x0004_0000;
 pub const kCGEventFlagMaskAlternate: u64 = 0x0008_0000;
@@ -189,6 +191,7 @@ pub const NX_DEVICELCMDKEYMASK: u64 = 0x0008;
 pub const NX_DEVICERCMDKEYMASK: u64 = 0x0010;
 pub const NX_DEVICELALTKEYMASK: u64 = 0x0020;
 pub const NX_DEVICERALTKEYMASK: u64 = 0x0040;
+pub const NX_DEVICELCKKEYMASK: u64 = 0x0080;
 pub const NX_DEVICERCTLKEYMASK: u64 = 0x2000;
 /// Set on every event a real keyboard or mouse makes.
 pub const NX_NONCOALSESCEDMASK: u64 = 0x0100;

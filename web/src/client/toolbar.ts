@@ -12,9 +12,12 @@ const TRACKPAD_KEY = 'voxl-trackpad';
 export function setupToolbar(
 	app: App,
 	onFullscreenChange: () => void,
-	onTrackpad: (on: boolean) => void
+	onTrackpad: (on: boolean) => void,
+	onResetKeys: () => void
 ) {
 	const { tools, kbd } = app;
+	const modBtn = el<HTMLButtonElement>('mod-btn');
+	const imeBtn = el<HTMLButtonElement>('ime-btn');
 	const kbBtn = el<HTMLButtonElement>('kb-btn');
 	const tpBtn = el<HTMLButtonElement>('tp-btn');
 	const fsBtn = el<HTMLButtonElement>('fs-btn');
@@ -170,27 +173,98 @@ export function setupToolbar(
 	});
 	applyTrackpad();
 
+	// Keyboard toggles. Modifier mapping is only distinguishable when the
+	// viewer's and the desktop's OS families differ (its button shows then, on
+	// each hello). Flipping either releases held keys so no stale modifier or
+	// position stays down on the desktop.
+	function applyMod() {
+		modBtn.classList.toggle('on', app.literalMods);
+		modBtn.setAttribute('aria-pressed', String(app.literalMods));
+		modBtn.title = app.literalMods
+			? 'Ctrl/Cmd mapping: literal — Ctrl stays Control (click to swap)'
+			: 'Ctrl/Cmd mapping: swapped — Ctrl acts as Cmd/Control (click for literal)';
+	}
+	modBtn.addEventListener('click', () => {
+		app.literalMods = !app.literalMods;
+		try {
+			localStorage.setItem('voxl-literal-mods', app.literalMods ? '1' : '0');
+		} catch {}
+		applyMod();
+		onResetKeys();
+	});
+	applyMod();
+	function applyIme() {
+		imeBtn.classList.toggle('on', app.hostIme);
+		imeBtn.setAttribute('aria-pressed', String(app.hostIme));
+		imeBtn.title = app.hostIme
+			? 'Keyboard: host layout/IME decides (key positions — click for client IME)'
+			: 'Keyboard: client IME decides (characters — click for host layout/IME)';
+	}
+	imeBtn.addEventListener('click', () => {
+		app.hostIme = !app.hostIme;
+		try {
+			localStorage.setItem('voxl-host-ime', app.hostIme ? '1' : '0');
+		} catch {}
+		applyIme();
+		onResetKeys();
+	});
+	applyIme();
+
 	if (!document.fullscreenEnabled) fsBtn.style.display = 'none';
+	const FS_TITLE = 'Fullscreen (captures browser shortcuts)';
+	let lockHeld = false;
+	// In fullscreen, capture browser shortcuts (Cmd/Ctrl+W, T, L, ...) for the desktop.
+	// Keyboard Lock is Chromium-only and only allowed for the top-level page (an
+	// embedding page has to lock on our behalf); hold Esc to leave fullscreen.
+	// Outside fullscreen a web page cannot take those keys at all, so a failed
+	// lock is reported on the button instead of silently doing nothing.
+	async function tryLock() {
+		if (lockHeld || !document.fullscreenElement) return;
+		const kl = navigator.keyboard;
+		if (!kl?.lock) {
+			fsBtn.title =
+				'Fullscreen (browser shortcuts need Chromium Keyboard Lock)';
+			return;
+		}
+		try {
+			await kl.lock();
+			lockHeld = true;
+			fsBtn.classList.add('locked');
+			fsBtn.title =
+				'Fullscreen — browser shortcuts go to the desktop (hold Esc to exit)';
+		} catch (err) {
+			fsBtn.title = `Fullscreen (keyboard lock unavailable: ${err instanceof Error ? err.message : err})`;
+			console.warn('[voxl] keyboard lock failed', err);
+		}
+	}
 	fsBtn.addEventListener('click', () => {
 		if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 		else
 			document.documentElement
 				.requestFullscreen({ navigationUI: 'hide' })
+				.then(() => tryLock())
 				.catch(() => {});
 	});
-	// In fullscreen, capture browser shortcuts (Cmd/Ctrl+W, T, L, ...) for the desktop.
-	// Keyboard Lock is Chromium-only and only allowed for the top-level page (an
-	// embedding page has to lock on our behalf); hold Esc to leave fullscreen.
 	document.addEventListener('fullscreenchange', () => {
 		const kl = navigator.keyboard;
-		if (document.fullscreenElement) kl?.lock().catch(() => {});
-		else kl?.unlock();
+		if (document.fullscreenElement) void tryLock();
+		else {
+			kl?.unlock();
+			lockHeld = false;
+			fsBtn.classList.remove('locked');
+			fsBtn.title = FS_TITLE;
+		}
 		fsBtn.classList.toggle('on', !!document.fullscreenElement);
 		onFullscreenChange();
 	});
 	// Called with each hello.
 	return (info: Hello['displays']) => {
 		applyTrackpad();
+		applyMod();
+		applyIme();
+		// Swapped and literal modifiers are the same mapping unless the viewer
+		// and desktop OS families differ.
+		modBtn.style.display = app.isMac !== app.remoteMac ? '' : 'none';
 		closeMenu(false);
 		picker.hidden = !info || info.available.length < 2 || app.readOnly;
 		displayBtn.disabled = false;

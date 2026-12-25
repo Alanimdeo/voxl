@@ -2,7 +2,7 @@
 //! server keymap, falling back to temporarily remapped spare keycodes for symbols the
 //! layout lacks or that need a shift level the client isn't holding.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
@@ -34,6 +34,11 @@ pub enum InputEvent {
         keysym: u32,
         down: bool,
     },
+    /// A key by position (`KeyboardEvent.code`): the X11 layout/IME decides.
+    PosKey {
+        code: String,
+        down: bool,
+    },
     /// Remote clipboard update, ordered with the key events around it.
     Clipboard(crate::desktop::ClipContent),
     ReleaseAll,
@@ -63,6 +68,62 @@ const SAFE_SCRATCH: &[u8] = &[
 ];
 
 const SHIFT_L: u32 = 0xffe1;
+
+/// `KeyboardEvent.code` (main block) -> X keycode (evdev + 8). Faking that
+/// keycode lets the server's current keymap/IME translate the physical press.
+fn pos_keycode(code: &str) -> Option<u8> {
+    Some(match code {
+        "Digit1" => 10,
+        "Digit2" => 11,
+        "Digit3" => 12,
+        "Digit4" => 13,
+        "Digit5" => 14,
+        "Digit6" => 15,
+        "Digit7" => 16,
+        "Digit8" => 17,
+        "Digit9" => 18,
+        "Digit0" => 19,
+        "Minus" => 20,
+        "Equal" => 21,
+        "KeyQ" => 24,
+        "KeyW" => 25,
+        "KeyE" => 26,
+        "KeyR" => 27,
+        "KeyT" => 28,
+        "KeyY" => 29,
+        "KeyU" => 30,
+        "KeyI" => 31,
+        "KeyO" => 32,
+        "KeyP" => 33,
+        "BracketLeft" => 34,
+        "BracketRight" => 35,
+        "KeyA" => 38,
+        "KeyS" => 39,
+        "KeyD" => 40,
+        "KeyF" => 41,
+        "KeyG" => 42,
+        "KeyH" => 43,
+        "KeyJ" => 44,
+        "KeyK" => 45,
+        "KeyL" => 46,
+        "Semicolon" => 47,
+        "Quote" => 48,
+        "Backquote" => 49,
+        "Backslash" => 51,
+        "IntlBackslash" => 94,
+        "KeyZ" => 52,
+        "KeyX" => 53,
+        "KeyC" => 54,
+        "KeyV" => 55,
+        "KeyB" => 56,
+        "KeyN" => 57,
+        "KeyM" => 58,
+        "Comma" => 59,
+        "Period" => 60,
+        "Slash" => 61,
+        _ => return None,
+    })
+}
 
 /// Scroll units per wheel notch (the X server's scroll increment, as for hi-res wheels).
 const NOTCH: f64 = 120.0;
@@ -165,6 +226,8 @@ struct Injector {
     /// keysym -> scratch keycode currently mapped (with last-use time).
     scratch_map: HashMap<u32, (u8, Instant)>,
     pressed: HashMap<u32, u8>,
+    /// X keycodes held by position (host-IME mode).
+    pos_pressed: HashSet<u8>,
     buttons: [bool; 16],
     shift_down: u32,
     clipboard: Option<crate::desktop::ClipboardHandle>,
@@ -193,6 +256,7 @@ impl Injector {
             scratch: vec![],
             scratch_map: HashMap::new(),
             pressed: HashMap::new(),
+            pos_pressed: HashSet::new(),
             buttons: [false; 16],
             shift_down: 0,
             clipboard: None,
@@ -460,6 +524,18 @@ impl Injector {
                     self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
                 }
             }
+            InputEvent::PosKey { code, down } => {
+                // No resolve(): the keycode goes out as-is, so the current
+                // keymap/IME (and held Shift state in the X server) decides.
+                if let Some(kc) = pos_keycode(&code) {
+                    if down {
+                        self.pos_pressed.insert(kc);
+                        self.fake(xproto::KEY_PRESS_EVENT, kc, 0, 0);
+                    } else if self.pos_pressed.remove(&kc) {
+                        self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+                    }
+                }
+            }
             InputEvent::Clipboard(text) => {
                 if let Some(c) = &self.clipboard {
                     c.set_blocking(text);
@@ -471,6 +547,9 @@ impl Injector {
             }
             InputEvent::ReleaseAll => {
                 for (_, kc) in std::mem::take(&mut self.pressed) {
+                    self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
+                }
+                for kc in std::mem::take(&mut self.pos_pressed) {
                     self.fake(xproto::KEY_RELEASE_EVENT, kc, 0, 0);
                 }
                 self.shift_down = 0;
@@ -522,4 +601,19 @@ pub fn spawn(
         })
         .unwrap();
     Ok(tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positional_codes_are_evdev_plus_8() {
+        assert_eq!(pos_keycode("Digit1"), Some(10)); // evdev KEY_1 = 2
+        assert_eq!(pos_keycode("KeyQ"), Some(24)); // evdev KEY_Q = 16
+        assert_eq!(pos_keycode("KeyA"), Some(38)); // evdev KEY_A = 30
+        assert_eq!(pos_keycode("KeyG"), Some(42));
+        assert_eq!(pos_keycode("Slash"), Some(61));
+        assert_eq!(pos_keycode("Enter"), None); // named keys keep the keysym path
+    }
 }

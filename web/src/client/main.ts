@@ -8,6 +8,8 @@ import { createAudio } from './audio';
 import { createClipboard } from './clipboard';
 import { createCursor } from './cursor';
 import { createFiles } from './files';
+import { setupKeymap } from './keymap-ui';
+import { loadKeymap } from './keymap';
 import { setupKeyboard } from './keyboard';
 import { createMic } from './mic';
 import { setupPointer } from './pointer';
@@ -24,6 +26,14 @@ import { createZoom } from './zoom';
  * drive the desktop either; this keeps it from sending what would be dropped.
  */
 const READ_ONLY_COMMANDS = new Set(['a', 'v', 'au', 'kf', 'po']);
+
+function stored(key: string): string | null {
+	try {
+		return localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
 
 function blocksInput(app: App, command: string): boolean {
 	return (
@@ -78,6 +88,15 @@ function main() {
 		tools: el('tools'),
 		isMac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 		remoteMac: false,
+		// ?mod=literal|swap / ?ime=host|client override the toolbar toggles' saved choices.
+		literalMods:
+			params.get('mod') === 'literal' ||
+			(params.get('mod') !== 'swap' && stored('voxl-literal-mods') === '1'),
+		hostIme:
+			params.get('ime') === 'host' ||
+			(params.get('ime') !== 'client' && stored('voxl-host-ime') === '1'),
+		// The key remapping panel's saved table (this origin's localStorage).
+		keymap: loadKeymap(),
 		readOnly: false,
 		inIframe: window !== window.top,
 		desk: { w: 0, h: 0 },
@@ -101,8 +120,14 @@ function main() {
 		clipboard.flush();
 	};
 	const pointer = setupPointer(app, zoom, onInteract);
-	setupKeyboard(app, clipboard, onInteract);
-	const updateDisplays = setupToolbar(app, video.layout, pointer.setTrackpad);
+	const keyboard = setupKeyboard(app, clipboard, onInteract);
+	const updateDisplays = setupToolbar(
+		app,
+		video.layout,
+		pointer.setTrackpad,
+		keyboard.releaseAll
+	);
+	setupKeymap(app, keyboard.releaseAll);
 	const files = createFiles(app);
 	const mic = createMic(app);
 	const resize = createResize(app);

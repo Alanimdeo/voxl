@@ -5,7 +5,7 @@
 //! key carries its scan code too, for apps that read those. Scrolling is high
 //! resolution.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -36,6 +36,11 @@ pub enum InputEvent {
         keysym: u32,
         down: bool,
     },
+    /// A key by position (`KeyboardEvent.code`): the Windows layout/IME decides.
+    PosKey {
+        code: String,
+        down: bool,
+    },
     /// Remote clipboard update, ordered with the key events around it.
     Clipboard(super::desktop::ClipContent),
     ReleaseAll,
@@ -58,6 +63,38 @@ fn modifier(keysym: u32) -> Option<VIRTUAL_KEY> {
         0xffec | 0xffe8 => VK_RWIN,
         _ => return None,
     })
+}
+
+/// `KeyboardEvent.code` (main block) -> virtual key. VK codes are positional:
+/// the host layout/IME translates VK_G etc. from the key the user pressed.
+fn pos_vk(code: &str) -> Option<VIRTUAL_KEY> {
+    if let Some(c) = code.strip_prefix("Key") {
+        let b = c.as_bytes();
+        if b.len() == 1 && b[0].is_ascii_uppercase() {
+            return Some(VIRTUAL_KEY(b[0] as u16)); // VK_A..VK_Z are the letters
+        }
+    }
+    if let Some(c) = code.strip_prefix("Digit") {
+        let b = c.as_bytes();
+        if b.len() == 1 && b[0].is_ascii_digit() {
+            return Some(VIRTUAL_KEY(b[0] as u16)); // VK_0..VK_9 are the digits
+        }
+    }
+    Some(VIRTUAL_KEY(match code {
+        "Minus" => 0xbd,         // VK_OEM_MINUS
+        "Equal" => 0xbb,         // VK_OEM_PLUS
+        "BracketLeft" => 0xdb,   // VK_OEM_4
+        "BracketRight" => 0xdd,  // VK_OEM_6
+        "Backslash" => 0xdc,     // VK_OEM_5
+        "IntlBackslash" => 0xe2, // VK_OEM_102
+        "Semicolon" => 0xba,     // VK_OEM_1
+        "Quote" => 0xde,         // VK_OEM_7
+        "Comma" => 0xbc,         // VK_OEM_COMMA
+        "Period" => 0xbe,        // VK_OEM_PERIOD
+        "Slash" => 0xbf,         // VK_OEM_2
+        "Backquote" => 0xc0,     // VK_OEM_3
+        _ => return None,
+    }))
 }
 
 /// Keys that don't type a character.
@@ -234,6 +271,8 @@ fn typed_with_caps(vk: VIRTUAL_KEY, shift: bool, hkl: HKL) -> Option<u16> {
 struct Injector {
     /// keysym -> (virtual key, extended, Shift pressed or lifted around it).
     pressed: HashMap<u32, (VIRTUAL_KEY, bool, ShiftFix)>,
+    /// Virtual keys held by position (host-IME mode).
+    pos_pressed: HashSet<u16>,
     /// Held modifier keysyms.
     mods: HashMap<u32, VIRTUAL_KEY>,
     buttons: [bool; 16],
@@ -368,6 +407,11 @@ impl Injector {
                 send(&v);
             }
             InputEvent::Key { keysym, down } => self.key(keysym, down),
+            InputEvent::PosKey { code, down } => {
+                if let Some(vk) = pos_vk(&code) {
+                    self.key_pos(vk, down);
+                }
+            }
             InputEvent::Clipboard(content) => {
                 if let Some(c) = &self.clipboard {
                     c.set_blocking(content);
@@ -488,9 +532,25 @@ impl Injector {
         send(&v);
     }
 
+    /// Positional key: no character, so no Shift adjustment — the host layout
+    /// (Caps Lock included) and IME see exactly this VK press.
+    fn key_pos(&mut self, vk: VIRTUAL_KEY, down: bool) {
+        if !down {
+            if self.pos_pressed.remove(&vk.0) {
+                send(&[self.key_event(vk, false, false)]);
+            }
+            return;
+        }
+        self.pos_pressed.insert(vk.0);
+        send(&[self.key_event(vk, false, true)]);
+    }
+
     fn release_all(&mut self) {
         for (_, (vk, ext, _)) in std::mem::take(&mut self.pressed) {
             send(&[self.key_event(vk, ext, false)]);
+        }
+        for raw in std::mem::take(&mut self.pos_pressed) {
+            send(&[self.key_event(VIRTUAL_KEY(raw), false, false)]);
         }
         for ks in self.mods.keys().copied().collect::<Vec<_>>() {
             self.key(ks, false);
@@ -513,6 +573,7 @@ pub fn spawn(
 ) -> Result<mpsc::Sender<InputEvent>, String> {
     let mut inj = Injector {
         pressed: HashMap::new(),
+        pos_pressed: HashSet::new(),
         mods: HashMap::new(),
         buttons: [false; 16],
         scroll_acc: (0.0, 0.0),
@@ -563,5 +624,15 @@ mod tests {
         assert_eq!(keysym_to_char(0xe7), Some('ç'));
         assert_eq!(keysym_to_char(0x0100_20ac), Some('€'));
         assert_eq!(keysym_to_char(0x0100_ffe5), Some('￥')); // explicit Unicode Yen still works
+    }
+
+    #[test]
+    fn positional_codes_are_virtual_keys() {
+        assert_eq!(pos_vk("KeyG"), Some(VIRTUAL_KEY(0x47))); // VK_G
+        assert_eq!(pos_vk("KeyA"), Some(VIRTUAL_KEY(0x41))); // VK_A
+        assert_eq!(pos_vk("Digit1"), Some(VIRTUAL_KEY(0x31))); // VK_1
+        assert_eq!(pos_vk("Minus"), Some(VIRTUAL_KEY(0xbd))); // VK_OEM_MINUS
+        assert_eq!(pos_vk("Enter"), None); // named keys keep the keysym path
+        assert_eq!(pos_vk("Key"), None);
     }
 }

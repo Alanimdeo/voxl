@@ -285,6 +285,40 @@ starts it) for Screen Recording and Accessibility permissions. For the microphon
 install a loopback device (`brew install blackhole-2ch`) and pick it as the input in the
 apps that should hear you.
 
+#### Rebuilds that keep their permissions
+
+A plain `cargo build` binary is ad-hoc signed, and TCC identifies ad-hoc binaries by
+their cdhash, which changes on every relink — so Screen Recording and Accessibility
+have to be granted again after each rebuild. Signing with a stable identity fixes
+that: the grant is then keyed to the identifier and certificate, which do not change
+between builds.
+
+Once per machine:
+
+```sh
+./scripts/macos-signing-cert.sh
+```
+
+This creates a dedicated keychain (`~/.config/voxl/signing.keychain-db`, outside
+`~/Library/Keychains`, where shells without a desktop session cannot use signing keys)
+holding a self-signed `Voxl Local Code Signing` certificate, and puts it on the keychain
+search list. Its generated password is stored in `~/.config/voxl/signing-keychain-password`
+(mode 0600; set `VOXL_KEYCHAIN_PASSWORD` instead to use your own) so builds never prompt —
+anyone already logged in as you can sign with it, which only affects TCC grants on this
+machine. It is for this machine only: Gatekeeper rejects the binary elsewhere.
+
+Then build, sign and run through the wrapper (grant the permissions once, the first
+time):
+
+```sh
+./scripts/macos-dev.sh --port=6901
+VOXL_BUILD_ONLY=1 ./scripts/macos-dev.sh  # build and sign only
+```
+
+A `Developer ID Application` identity works instead, via `VOXL_CODESIGN_IDENTITY`.
+Changing the certificate or the identifier (`io.github.tembo.voxl`, in
+`scripts/macos-dev.sh`) resets the grants once.
+
 A sleeping display can't be captured, so voxl wakes it when it starts, when a viewer
 connects and on viewer input, as a local user would (it stays locked if it locked). When
 the display falls asleep under a running voxl, voxl exits; run it under launchd with
@@ -403,6 +437,28 @@ The toolbar's trackpad button switches to trackpad mode, which works like a lapt
 trackpad: one finger moves a cursor from where it is (farther the faster it moves), a
 tap clicks and a two-finger tap right clicks where the cursor is, and press and hold,
 then move, drags. The whole screen is the trackpad, and the browser remembers the mode.
+
+**How do keyboard shortcuts and IME input map?** By default the viewer's primary
+shortcut key acts as the desktop's: a Windows viewer's Ctrl is a Mac desktop's Cmd (and
+its Win key is Control), so Ctrl+C copies on the remote Mac. The toolbar's
+Ctrl/Cmd button switches to literal mapping (Ctrl stays Control, Win/Cmd stays Cmd),
+which is what a Mac desktop's Control shortcuts (terminal Ctrl+C/W/U/R, emacs, ...)
+need from a Windows keyboard. The button only shows when the two OS families differ
+and the choice is remembered per browser.
+
+Characters follow the viewer's IME by default: the browser composes and the finished
+text is typed on the desktop, whatever the desktop's input source is. The toolbar's
+keyboard button switches to host mode, which sends key positions instead, so the
+desktop's layout/IME decides: with a Korean IME on Windows and English on the remote
+Mac, the same keys type English letters there, and with Korean on the Mac the Mac
+composes Hangul. Soft keyboards keep sending finished text in both modes.
+
+Browser shortcuts such as Ctrl+W or Ctrl+T belong to the browser in a window and no
+page can take them there. In fullscreen (the toolbar's fullscreen button) Chromium
+locks the keyboard to the page with the Keyboard Lock API, and those keys reach the
+desktop instead; the button shows whether the lock is held. Hold Esc to leave
+fullscreen. The lock is Chromium-only and top-level only: a page embedding voxl in an
+iframe has to call `navigator.keyboard.lock()` itself while the iframe is fullscreen.
 
 **Wayland?** Not yet; on Linux voxl streams X11 displays, Xvfb included. The virtual
 desktops voxl is built for run on Xvfb (E2B's and Daytona's do too), and X11 lets voxl

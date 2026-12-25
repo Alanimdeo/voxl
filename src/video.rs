@@ -75,58 +75,113 @@ pub fn spawn(
     if let Some(s) = &screen {
         *hub.resize_max.lock() = Some(s.max());
     }
-    let mut p = build(&cfg, &hub)?;
+    // On macOS a missing display (asleep, or at the lock screen on a display that
+    // has gone dark) is not a fatal error: serve() keeps running and the capture
+    // thread waits here until a display is back, waking it when a viewer connects.
+    // Elsewhere a missing display is still a startup error.
+    #[cfg(not(target_os = "macos"))]
+    let initial = Some(build(&cfg, &hub)?);
+    #[cfg(target_os = "macos")]
+    let initial: Option<Pipeline> = None;
+
     std::thread::Builder::new()
         .name("capture".into())
-        .spawn(move || loop {
-            let Pipeline {
-                mut cap,
-                job_tx,
-                ret_rx,
-                encode,
-            } = p;
-            if let Err(e) = capture_loop(&mut cap, cfg.clone(), hub.clone(), job_tx, ret_rx) {
-                #[cfg(target_os = "linux")]
-                let resized = cap.geometry_changed();
-                #[cfg(not(target_os = "linux"))]
-                let resized = false;
-                if resized {
-                    log::info!("capture geometry changed: {e}");
-                } else {
-                    log::error!("capture loop ended: {e}");
-                    std::process::exit(1);
+        .spawn(move || {
+            let mut next = initial;
+            loop {
+                let mut p = match next.take() {
+                    Some(p) => p,
+                    None => build_when_available(&cfg, &hub),
+                };
+                loop {
+                    let Pipeline {
+                        mut cap,
+                        job_tx,
+                        ret_rx,
+                        encode,
+                    } = p;
+                    if let Err(e) = capture_loop(&mut cap, cfg.clone(), hub.clone(), job_tx, ret_rx) {
+                        #[cfg(target_os = "linux")]
+                        let resized = cap.geometry_changed();
+                        #[cfg(not(target_os = "linux"))]
+                        let resized = false;
+                        if resized {
+                            log::info!("capture geometry changed: {e}");
+                        } else {
+                            #[cfg(target_os = "macos")]
+                            log::warn!("capture loop ended: {e}; rebuilding");
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                log::error!("capture loop ended: {e}");
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                    drop(cap);
+                    let _ = encode.join();
+                    #[cfg(target_os = "macos")]
+                    let display_request = hub.display_req.lock().take();
+                    #[cfg(target_os = "macos")]
+                    if let Some(request) = display_request {
+                        // A resize for the old monitor must not be applied to the new one.
+                        hub.resize_req.lock().take();
+                        p = switch_display(request, &cfg, &hub, &mut screen).unwrap_or_else(|e| {
+                            log::error!("display switch failed: {e}");
+                            std::process::exit(1);
+                        });
+                        continue;
+                    }
+                    let req = hub.resize_req.lock().take();
+                    if let (Some(s), Some((w, h))) = (screen.as_mut(), req) {
+                        if let Err(e) = s.resize(w, h) {
+                            log::warn!("resize to {w}x{h} failed: {e}");
+                        }
+                    }
+                    // Outer loop rebuilds the pipeline (and waits for a display on macOS).
+                    break;
                 }
             }
-            drop(cap);
-            let _ = encode.join();
-            #[cfg(target_os = "macos")]
-            let display_request = hub.display_req.lock().take();
-            #[cfg(target_os = "macos")]
-            if let Some(request) = display_request {
-                // A resize for the old monitor must not be applied to the new one.
-                hub.resize_req.lock().take();
-                p = switch_display(request, &cfg, &hub, &mut screen).unwrap_or_else(|e| {
-                    log::error!("display switch failed: {e}");
-                    std::process::exit(1);
-                });
-                continue;
-            }
-            let req = hub.resize_req.lock().take();
-            if let (Some(s), Some((w, h))) = (screen.as_mut(), req) {
-                if let Err(e) = s.resize(w, h) {
-                    log::warn!("resize to {w}x{h} failed: {e}");
-                }
-            }
-            p = match build(&cfg, &hub) {
-                Ok(p) => p,
-                Err(e) => {
-                    log::error!("video restart failed: {e}");
-                    std::process::exit(1);
-                }
-            };
         })
-        .unwrap();
-    Ok(())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Builds a pipeline, retrying while no display can be captured on macOS. A
+/// connected viewer keeps the display awake; with none, the retry is slower and
+/// only observes, so an idle Mac can still sleep. A viewer's connection signals
+/// `hub.waker`, which wakes this wait immediately.
+#[cfg(target_os = "macos")]
+fn build_when_available(cfg: &VideoConfig, hub: &Arc<Hub>) -> Pipeline {
+    let mut last_log: Option<Instant> = None;
+    loop {
+        let has_clients = !hub.clients.lock().is_empty();
+        if has_clients {
+            crate::mac::wake_display();
+        }
+        hub.drain_wake();
+        match build(cfg, hub) {
+            Ok(p) => return p,
+            Err(e) => {
+                if last_log.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(30)) {
+                    log::warn!("video unavailable: {e}; waiting for a display");
+                    last_log = Some(Instant::now());
+                }
+                let timeout = if has_clients { 1000 } else { 5000 };
+                wait_any(&[hub.waker.waitable()], timeout);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn build_when_available(cfg: &VideoConfig, hub: &Arc<Hub>) -> Pipeline {
+    match build(cfg, hub) {
+        Ok(p) => p,
+        Err(e) => {
+            log::error!("video restart failed: {e}");
+            std::process::exit(1);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

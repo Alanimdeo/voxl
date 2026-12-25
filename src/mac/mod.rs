@@ -66,7 +66,9 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
 
 /// Reads the macOS options and checks the privacy permissions voxl needs.
 pub fn init(a: &HashMap<String, String>) {
-    let display = awake_display(a.get("display").map(|s| s.as_str()));
+    // The video thread wakes a sleeping display when a viewer connects and keeps
+    // retrying while none can be captured, so startup must not block on it.
+    let display = pick_display(a.get("display").map(|s| s.as_str()));
     let read_only = crate::truthy(a.get("read-only"), false);
     let show_cursor = crate::truthy(a.get("show-cursor"), read_only);
     {
@@ -154,28 +156,6 @@ fn pick_display(arg: Option<&str>) -> u32 {
         }
         None => main,
     }
-}
-
-/// The display to capture, as `pick_display`, woken first if it's asleep. ScreenCaptureKit
-/// can't capture a sleeping display, so voxl would exit, and under launchd start and exit
-/// again until something else woke the display. It's given 30 s, and may come back
-/// under a new ID, so the display is picked again after each try.
-fn awake_display(arg: Option<&str>) -> u32 {
-    let mut display = pick_display(arg);
-    // Without Screen Recording nothing can be captured, awake or not; init says so.
-    if !unsafe { CGPreflightScreenCaptureAccess() } {
-        return display;
-    }
-    for _ in 0..30 {
-        let Err(e) = stream::shareable_display(display) else {
-            break;
-        };
-        log::warn!("{e}; waking the display");
-        wake_display();
-        std::thread::sleep(Duration::from_secs(1));
-        display = pick_display(arg);
-    }
-    display
 }
 
 /// Declares a local user active, as `caffeinate -u` does: a sleeping display turns on

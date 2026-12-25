@@ -234,7 +234,12 @@ async fn handle_socket(socket: WebSocket, s: AppState) {
     log::info!("client {} connected", client.id);
     // A viewer arriving at a dimmed Mac sees its screen, as a local user would.
     #[cfg(target_os = "macos")]
-    crate::mac::wake_display();
+    {
+        crate::mac::wake_display();
+        // If the capture thread is waiting for a display, retry now: waking the
+        // display takes a moment, and build_when_available keeps retrying.
+        s.hub.wake();
+    }
     client.send(Out::Text(s.hub.hello()));
     if let Some(c) = s.hub.cursor.lock().clone() {
         client.send(Out::Bin(c));
